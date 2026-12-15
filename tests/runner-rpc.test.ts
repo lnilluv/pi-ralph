@@ -73,6 +73,29 @@ test("resolvePiInvocation runs a compiled Pi binary directly", () => {
   });
 });
 
+test("resolvePiInvocation prefers PI_WEB_PI_CLI exported by an in-process host", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ralph-invocation-"));
+  try {
+    const hostScript = join(dir, "host.js");
+    writeFileSync(hostScript, "");
+    const cli = join(dir, "bundled-cli.js");
+    writeFileSync(cli, "");
+    const previous = process.env.PI_WEB_PI_CLI;
+    process.env.PI_WEB_PI_CLI = cli;
+    try {
+      assert.deepEqual(resolvePiInvocation(["--mode", "rpc"], { script: hostScript, execPath: "/usr/bin/node" }), {
+        command: "/usr/bin/node",
+        args: [cli, "--mode", "rpc"],
+      });
+    } finally {
+      if (previous === undefined) delete process.env.PI_WEB_PI_CLI;
+      else process.env.PI_WEB_PI_CLI = previous;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("resolvePiInvocation falls back to pi on PATH when the entry script is unknown", () => {
   assert.deepEqual(resolvePiInvocation(["--mode", "rpc"], { script: undefined, execPath: "C:\\Program Files\\nodejs\\node.exe" }), {
     command: "pi",

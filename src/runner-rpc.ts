@@ -259,6 +259,12 @@ export function resolvePiInvocation(
   if (!/(^|[\\/])(node|bun)(\.exe)?$/i.test(execPath)) {
     return { command: execPath, args };
   }
+  // An in-process host may export its bundled Pi CLI directly (Pi Web sets
+  // PI_WEB_PI_CLI on startup), which is more authoritative than a walk.
+  const hostedCli = process.env.PI_WEB_PI_CLI;
+  if (hostedCli && existsSync(hostedCli)) {
+    return { command: execPath, args: [hostedCli, ...args] };
+  }
   // The parent is Node but its entry script is not the Pi CLI (e.g. Pi Web, where Pi runs
   // inside the host server process). Resolve the Pi package bundled next to the host script
   // so the child still runs the same Pi version instead of a mismatched "pi" from PATH.
