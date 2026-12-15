@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "@earendil-works/pi-coding-agent";
@@ -166,6 +166,80 @@ function killRpcSubprocessTree(childProcess: ReturnType<typeof spawn>, signal: N
   }
 }
 
+/** The Pi CLI package that hosts the `pi` executable. */
+const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
+
+function packageBinScript(pkgDir: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as {
+      bin?: string | Record<string, string>;
+    };
+    const binSpec = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.pi;
+    if (!binSpec) return undefined;
+    const cli = join(pkgDir, binSpec);
+    return existsSync(cli) ? cli : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the entry script belongs to the Pi CLI package. The parent process may be any Node
+ * program that loads Pi in-process (e.g. Pi Web hosts Pi inside a Next.js server), so checking
+ * that the script merely exists is not enough: spawning the host's entry script with Pi's args
+ * fails with `error: unknown option '--mode'`.
+ */
+function belongsToPiPackage(script: string): boolean {
+  let dir = dirname(script);
+  for (let i = 0; i < 8; i++) {
+    const pkgPath = join(dir, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
+        return pkg.name === PI_PACKAGE_NAME;
+      } catch {
+        return false;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+  return false;
+}
+
+/**
+ * Locate the Pi CLI package by walking up from `startDir`, checking both direct package
+ * directories and nested `node_modules` trees. Covers hosts like Pi Web, which embed Pi in
+ * `<host>/node_modules/@earendil-works/pi-coding-agent` while the host entry script lives deeper.
+ */
+function findPiCliScript(startDir: string): string | undefined {
+  let dir = startDir;
+  for (let i = 0; i < 8; i++) {
+    const pkgPath = join(dir, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
+        if (pkg.name === PI_PACKAGE_NAME) {
+          const cli = packageBinScript(dir);
+          if (cli) return cli;
+        }
+      } catch {
+        // Unreadable package.json; keep walking up.
+      }
+    }
+    const nestedPkgDir = join(dir, "node_modules", PI_PACKAGE_NAME);
+    if (existsSync(join(nestedPkgDir, "package.json"))) {
+      const cli = packageBinScript(nestedPkgDir);
+      if (cli) return cli;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  return undefined;
+}
+
 /**
  * Start the same Pi that loaded this extension, as Pi's subagent example does.
  * Spawning "pi" from PATH fails on Windows: npm installs only pi.cmd/pi.ps1 shims,
@@ -177,12 +251,26 @@ export function resolvePiInvocation(
 ): { command: string; args: string[] } {
   const { script, execPath } = runtime;
   const isBunVirtualScript = script?.startsWith("/$bunfs/root/") ?? false;
-  if (script && !isBunVirtualScript && existsSync(script)) {
-    return { command: execPath, args: [script, ...args] };
+  const hasRealScript = Boolean(script && !isBunVirtualScript && existsSync(script));
+  if (hasRealScript && belongsToPiPackage(script!)) {
+    return { command: execPath, args: [script!, ...args] };
   }
   // A compiled Pi binary is its own entry point.
   if (!/(^|[\\/])(node|bun)(\.exe)?$/i.test(execPath)) {
     return { command: execPath, args };
+  }
+  // An in-process host may export its bundled Pi CLI directly (Pi Web sets
+  // PI_WEB_PI_CLI on startup), which is more authoritative than a walk.
+  const hostedCli = process.env.PI_WEB_PI_CLI;
+  if (hostedCli && existsSync(hostedCli)) {
+    return { command: execPath, args: [hostedCli, ...args] };
+  }
+  // The parent is Node but its entry script is not the Pi CLI (e.g. Pi Web, where Pi runs
+  // inside the host server process). Resolve the Pi package bundled next to the host script
+  // so the child still runs the same Pi version instead of a mismatched "pi" from PATH.
+  if (hasRealScript) {
+    const cli = findPiCliScript(dirname(script!));
+    if (cli) return { command: execPath, args: [cli, ...args] };
   }
   return { command: "pi", args };
 }

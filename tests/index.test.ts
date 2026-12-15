@@ -268,6 +268,22 @@ test("runCommands reports a missing configured shell as a command error", async 
   }
 });
 
+test("runCommands passes the command via PI_BASH_COMMAND when the shell uses env transport (Windows bash)", { skip: process.platform !== "win32" }, async () => {
+  // Pi's Windows bash config carries the command in PI_BASH_COMMAND instead of argv;
+  // without it the runner script exits 127 with "the command was not passed in PI_BASH_COMMAND".
+  const { getShellConfig, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const shell = getShellConfig(SettingsManager.create(process.cwd()).getShellPath());
+  if (shell.commandTransport !== "env") return; // no env-transport bash on this machine
+  const repoCwd = createTempDir();
+  try {
+    const outputs = await runCommands([{ name: "hello", run: "echo hello", timeout: 10 }], [], {} as any, {}, repoCwd, repoCwd);
+    assert.equal(outputs[0].status, "ok");
+    assert.equal(outputs[0].output, "hello");
+  } finally {
+    rmSync(repoCwd, { recursive: true, force: true });
+  }
+});
+
 test("runCommands runs ./-prefixed frontmatter commands from the task directory", async () => {
   const repoCwd = createTempDir();
   const taskDir = join(repoCwd, "task");
