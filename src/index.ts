@@ -370,8 +370,13 @@ function runShellCommandBounded(command: string, timeoutMs: number, cwd: string 
     // finds WSL's System32\bash.exe instead of Git Bash or the configured shellPath.
     const shell = getShellConfig(SettingsManager.create(settingsCwd).getShellPath());
     const commandOnStdin = shell.commandTransport === "stdin";
-    const child = spawn(shell.shell, commandOnStdin ? shell.args : [...shell.args, command], {
+    // Pi's Windows bash config uses commandTransport "env": the command must be
+    // passed in PI_BASH_COMMAND, not appended to args (the runner script errors
+    // with "pi: the command was not passed in PI_BASH_COMMAND" otherwise).
+    const commandOnEnv = shell.commandTransport === "env";
+    const child = spawn(shell.shell, commandOnStdin || commandOnEnv ? shell.args : [...shell.args, command], {
       cwd,
+      env: commandOnEnv ? { ...process.env, PI_BASH_COMMAND: command } : process.env,
       stdio: [commandOnStdin ? "pipe" : "ignore", "pipe", "pipe"],
       detached: useProcessGroup,
       windowsHide: true,
