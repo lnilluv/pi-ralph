@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -42,11 +42,21 @@ test("parseRpcEvent handles extension_ui_request events", () => {
 
 // --- resolvePiInvocation ---
 
+/** Create a minimal @earendil-works/pi-coding-agent package layout with a `bin` entry. */
+function writeFakePiPackage(root: string): string {
+  const pkgDir = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+  const binDir = join(pkgDir, "dist", "bundle");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", bin: "dist/bundle/cli.js" }));
+  const cli = join(binDir, "cli.js");
+  writeFileSync(cli, "");
+  return cli;
+}
+
 test("resolvePiInvocation runs the current Pi CLI script with the current Node binary", () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-ralph-invocation-"));
   try {
-    const script = join(dir, "cli.js");
-    writeFileSync(script, "");
+    const script = writeFakePiPackage(dir);
     assert.deepEqual(resolvePiInvocation(["--mode", "rpc"], { script, execPath: "/usr/bin/node" }), {
       command: "/usr/bin/node",
       args: [script, "--mode", "rpc"],
@@ -68,6 +78,39 @@ test("resolvePiInvocation falls back to pi on PATH when the entry script is unkn
     command: "pi",
     args: ["--mode", "rpc"],
   });
+});
+
+test("resolvePiInvocation rejects a host entry script that is not the Pi CLI", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ralph-invocation-"));
+  try {
+    // A bare script without a pi-coding-agent package.json above it must not be trusted.
+    const hostScript = join(dir, "host.js");
+    writeFileSync(hostScript, "");
+    assert.deepEqual(resolvePiInvocation(["--mode", "rpc"], { script: hostScript, execPath: "/usr/bin/node" }), {
+      command: "pi",
+      args: ["--mode", "rpc"],
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolvePiInvocation finds the Pi bundled by an in-process host like Pi Web", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ralph-invocation-"));
+  try {
+    // Pi Web layout: the host entry script lives in the host package, Pi is a dependency.
+    const piCli = writeFakePiPackage(dir);
+    const hostBin = join(dir, "node_modules", "some-host", "bin");
+    mkdirSync(hostBin, { recursive: true });
+    const hostScript = join(hostBin, "next");
+    writeFileSync(hostScript, "");
+    assert.deepEqual(resolvePiInvocation(["--mode", "rpc"], { script: hostScript, execPath: "/usr/bin/node" }), {
+      command: "/usr/bin/node",
+      args: [piCli, "--mode", "rpc"],
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // --- runRpcIteration with mock subprocess ---
